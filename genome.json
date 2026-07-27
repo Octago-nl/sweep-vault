@@ -1,0 +1,20 @@
+{
+  "slug": "sweep-vault",
+  "mechanic": "navigate a continuously-scrolling multi-floor facility (no discrete lift-column grid) via a charge-and-release leap that arcs you between platforms; patrol units sweep wide vision-cones on fixed loops that must be read and timed between; siphon glowing data-shards from terminals scattered through the facility, then feed a bank of shards into a SEQUENCE-LOCK minigame \u2014 reproduce a shown colour/shape sequence rather than assembling a text password \u2014 to open a vault tier; floor traps (retracting tiles, jets) punish careless leaps; a global countdown drains throughout, refreshed only by clearing a vault tier; miss the countdown and the run ends; escalating floors add faster sweeps, longer sequences and denser traps",
+  "theme": "dithered synthwave facility-heist \u2014 a chunky-pixel operative leaps a dithered scrolling floor-plan under sweeping cyan vision-cones, magenta terminal glyphs and a pulsing countdown ring",
+  "art_direction": "scrolling multi-floor backdrop rendered as repeating chunky-pixel tile bands with visible dither on the vertical gradient between floors; the sequence-lock puzzle uses large blocky PETSCII-style icon glyphs instead of text for instant legibility",
+  "juice_pack": "vault-clink",
+  "difficulty_curve": "gentle\u2192spike",
+  "monetization_slots": [
+    "cabinet_banner",
+    "insert_coin_jar",
+    "arcade_pass_gate"
+  ],
+  "seo_target": "patrol timing heist platformer game unblocked",
+  "art_shader": "c64-dither-heist-v1",
+  "parents": [],
+  "engine_version": "engine.current",
+  "created_confidence": "pre-traffic",
+  "source_inspiration": "Impossible Mission (C64, 1984) \u2014 Novotrade/Epyx's platform-puzzle heist famous for digitized speech, robot vision-cone patrol timing, and assembling stolen code-fragments into a password anagram under a countdown; frequently cited as the single best C64 game. (Review-only context.)",
+  "divergence": "Diverges \u22652 signature mechanics: (1) replaces the discrete room-and-lift-column grid traversal with a continuously scrolling floor-plan and a charge-release arc-leap \u2014 no fixed lift/jump grid; (2) replaces the TEXT/anagram password-assembly puzzle with a colour/shape sequence-lock minigame \u2014 no words, letters, or anagram-solving anywhere."
+}
