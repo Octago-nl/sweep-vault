@@ -182,7 +182,9 @@
       fall:       function () { if (muted) return; if (sid) sid.noise(0.3, { gain: 0.22 }); else rawNoise(0.3, 0.2); },
       jet:        function () { if (muted) return; if (sid) sid.filterSweep("sawtooth", 180, 0.18, 1600, 240, { gain: 0.24 }); else rawTone(180, 240, 0.18, 0.22, "sawtooth"); },
       life:       function () { if (muted) return; arp([784, 1046, 1318, 1568], "triangle", 0.08); },
-      over:       function () { if (muted) return; arp([440, 349, 262, 175], "square", 0.15); }
+      over:       function () { if (muted) return; arp([440, 349, 262, 175], "square", 0.15); },
+      warn:       function () { if (muted) return; if (sid) sid.square(1200, 0.05, { gain: 0.14 }); else rawTone(1200, 1200, 0.05, 0.12, "square"); },
+      aim:        function () { if (muted) return; if (sid) sid.square(560, 0.04, { gain: 0.14 }); else rawTone(560, 560, 0.04, 0.12, "square"); }
     };
     return {
       unlock: unlock,
@@ -294,6 +296,18 @@
   var SEQ_SHOW_PER = 0.55;
   var TERMINALS_PER_FLOOR = 2;
 
+  /* ---- QA fix-pass constants (readability/learnability — see header notes below) -------
+   * Root-cause fix: the vision-cone was drawn into the LOW-RES buffer and got dithered
+   * into a violet speckle that camouflages against the floor band's own dither texture.
+   * CONE_WARN_MULT is the early-warning "sweep incoming" range (read before you're caught,
+   * not guessed). Trap colors are split from the patrol's crimson so the two hazard types
+   * never share a hue (readability fix #2). */
+  var CONE_WARN_MULT = 1.6;                 // extended range that telegraphs an approaching sweep
+  var CONE_FILL = HOUSE.cyan;               // reserved hue — the floor/dither layer never emits this crisp
+  var CONE_EDGE = "#bff7ff";                // brighter-than-house-cyan edge, drawn crisp so it never quantizes away
+  var TRAP_DANGER = HOUSE.magenta;          // distinct from the patrol's crimson (was sharing crimson — QA fix)
+  var TRAP_SAFE = HOUSE.dim;
+
   /* ---- deterministic RNG (mulberry32) — reproducible tier layouts ---------------------- */
   var _seed = 0x9e3779b9;
   function seedRng(n) { _seed = (0x9e3779b9 ^ (n * 2654435761)) >>> 0; }
@@ -346,7 +360,7 @@
     S.player = {
       x: 24, floor: FLOOR_COUNT - 1, state: "ground", facing: 1, chargeT: 0, airT: 0, searchT: 0,
       searchTarget: null, invulnT: 0.6, airFromFloor: FLOOR_COUNT - 1, airTargetFloor: FLOOR_COUNT - 1,
-      airDur: 0, airVx: 0, airCharge: 0
+      airDur: 0, airVx: 0, airCharge: 0, previewFloor: FLOOR_COUNT - 1
     };
     S.camera = { x: 0 };
     S.bank = [];
@@ -470,6 +484,8 @@
   /* ---- state --------------------------------------------------------------------------- */
   var S = null;
   var particles = [], shake = 0, flash = 0;
+  var animClock = 0; // cosmetic-only render clock (pulsing telegraphs); never read by gameplay/collision code
+  function pulseAlpha(freqHz, base, amp) { return reduce ? (base + amp * 0.55) : (base + amp * Math.sin(animClock * freqHz)); }
 
   function startGame() {
     S = { mode: "play", score: 0, lives: 3, nextBank: BANK_STEP, startTs: Date.now(), last: performance.now(), acc: 0 };
@@ -580,9 +596,15 @@
     showBanner("LOCKED OUT");
   }
   function seqSuccessFinish() {
+    // Celebrate the win (fun-lift): a bigger burst + flash right where the player is
+    // standing, captured BEFORE buildTier() resets the world/camera/player out from under it.
+    var celebX = S.player ? S.player.x : 0, celebFloor = S.player ? S.player.floor : 0;
     var tier = (S.world ? S.world.tier : 0) + 1;
     var bonus = 250 + tier * 40;
     addScore(bonus); tokens(5);
+    if (!reduce) { flash = Math.max(flash, 0.6); shake = Math.min(6, shake + 3); }
+    burst(celebX, floorGroundY(celebFloor) - 8, HOUSE.gold, 22);
+    Sound.play("life");
     emit("quest_progress", tier, "count", { event: "tier_clear" });
     S.mode = "play"; S.seq = null;
     buildTier(tier);
@@ -663,17 +685,25 @@
       if (input.actionJustPressed) {
         var term = nearestActiveTerminal(pl);
         if (term) { pl.state = "search"; pl.searchT = 0; pl.searchTarget = term; }
-        else { pl.state = "charge"; pl.chargeT = 0; }
+        else {
+          pl.state = "charge"; pl.chargeT = 0; pl.previewFloor = pl.floor;
+          announce("Charging leap. Aim up or down, release to jump floors.");
+        }
       }
     } else if (pl.state === "search") {
       if (!input.actionDown || input.left || input.right) { pl.state = "ground"; pl.searchTarget = null; pl.searchT = 0; }
       else { pl.searchT += dt; if (pl.searchT >= SEARCH_TIME) completeSearch(); }
     } else if (pl.state === "charge") {
       pl.chargeT = Math.min(CHARGE_MAX, pl.chargeT + dt);
+      // JIT target-floor aim (readability fix #3): live-track the selected floor every
+      // frame (not just at release) so the highlight + "AIM" prompt stay in sync, and
+      // give a tiny audible tick when the aim actually changes floor.
+      var delta = input.up ? -1 : (input.down ? 1 : 0);
+      var previewFloor = clamp(pl.floor + delta, 0, FLOOR_COUNT - 1);
+      if (previewFloor !== pl.previewFloor) { pl.previewFloor = previewFloor; Sound.play("aim"); }
       if (input.actionJustReleased) {
         var frac = pl.chargeT / CHARGE_MAX;
-        var delta = input.up ? -1 : (input.down ? 1 : 0);
-        var targetFloor = clamp(pl.floor + delta, 0, FLOOR_COUNT - 1);
+        var targetFloor = pl.previewFloor;
         pl.airFromFloor = pl.floor; pl.airTargetFloor = targetFloor;
         pl.airDur = AIR_DUR_MIN + (AIR_DUR_MAX - AIR_DUR_MIN) * frac;
         pl.airVx = (LEAP_VX_MIN + (LEAP_VX_MAX - LEAP_VX_MIN) * frac) * pl.facing;
@@ -774,6 +804,11 @@
     }
   }
   function drawTraps(bctx) {
+    // Traps get their OWN hue family (magenta), never the patrol's crimson (readability
+    // fix #2 — they used to share crimson, so a retracting tile could be misread as a bot).
+    // Also fixes an inverted danger/safe read: the DANGEROUS phase (tile retracted, you fall)
+    // used to be drawn HOUSE.void — literally invisible against the void backdrop. Now the
+    // dangerous phase is the bright fill and the safe phase is a subtle dim outline.
     var floors = S.world.floors;
     for (var fi = 0; fi < floors.length; fi++) {
       var groundY = floorGroundY(fi), traps = floors[fi].traps;
@@ -781,9 +816,9 @@
         var trap = traps[k], sx = trap.x - S.camera.x;
         if (sx < -14 || sx > buf.width + 14) continue;
         if (trap.type === "retract") {
-          var open = trap.phase < trap.period * 0.5;
-          bctx.fillStyle = open ? HOUSE.void : HOUSE.crimson;
-          bctx.fillRect(sx - TRAP_W / 2, groundY - 2, TRAP_W, 4);
+          var danger = trap.phase < trap.period * 0.5;
+          if (danger) { bctx.fillStyle = TRAP_DANGER; bctx.fillRect(sx - TRAP_W / 2, groundY - 3, TRAP_W, 5); }
+          else { bctx.strokeStyle = TRAP_SAFE; bctx.lineWidth = 1; bctx.strokeRect(sx - TRAP_W / 2 + 0.5, groundY - 2, TRAP_W - 1, 3); }
         } else {
           var active = trap.phase < trap.period * 0.28;
           bctx.fillStyle = active ? HOUSE.gold : HOUSE.dim;
@@ -804,20 +839,22 @@
     }
   }
   function drawPatrols(bctx) {
+    // NOTE: the vision-cone is deliberately NOT drawn here. It used to be drawn straight
+    // into this low-res buffer and the shared ordered-dither quantize pass (see draw(),
+    // ditherQuantize) then camouflaged it into a violet speckle indistinguishable from the
+    // floor band's own dither texture — the genre-critical readability bug QA caught. The
+    // cone (and the facing cue) are now drawn crisp on the REAL canvas in
+    // drawCriticalOverlay(), AFTER the dither/blit, so no quantizer can touch them. The
+    // patrol body sprite is fine to dither (juice, not a skill-test readable) so it stays.
     var floors = S.world.floors;
     for (var fi = 0; fi < floors.length; fi++) {
       var groundY = floorGroundY(fi), pats = floors[fi].patrols;
       for (var k = 0; k < pats.length; k++) {
         var pat = pats[k], sx = pat.x - S.camera.x;
         if (sx < -34 || sx > buf.width + 34) continue;
-        var len = pat.coneLen, half = pat.coneHalf, dir = pat.dir;
-        bctx.globalAlpha = 0.22; bctx.fillStyle = HOUSE.cyan;
-        bctx.beginPath(); bctx.moveTo(sx, groundY - 6);
-        bctx.lineTo(sx + dir * len, groundY - 6 - Math.tan(half) * len);
-        bctx.lineTo(sx + dir * len, groundY - 6 + Math.tan(half) * len);
-        bctx.closePath(); bctx.fill(); bctx.globalAlpha = 1;
+        var dir = pat.dir;
         if (PatrolAtlas && pat.anim) pat.anim.draw(bctx, sx - 6, groundY - 13, 12, 13, dir < 0);
-        else { bctx.fillStyle = HOUSE.crimson; bctx.fillRect(sx - 4, groundY - 11, 8, 11); bctx.fillStyle = HOUSE.gold; bctx.fillRect(sx + (dir > 0 ? 2 : -4), groundY - 9, 2, 2); }
+        else { bctx.fillStyle = HOUSE.crimson; bctx.fillRect(sx - 4, groundY - 11, 8, 11); }
       }
     }
   }
@@ -887,6 +924,117 @@
     bctx.globalAlpha = 1; bctx.textAlign = "left";
   }
 
+  /* ---- crisp facing-direction cue (readability fix #2b) — a small bright arrow at the
+   * patrol's leading edge, drawn on the REAL canvas so it can't be dithered into mush. */
+  function drawFacingArrowReal(rctx, sxBuf, groundYBuf, dir) {
+    var ax = (sxBuf + dir * 7) * SCALE, ay = (groundYBuf - 9) * SCALE;
+    var s = 3.2 * SCALE;
+    rctx.save();
+    rctx.globalAlpha = 0.95;
+    rctx.fillStyle = HOUSE.gold;
+    rctx.beginPath();
+    rctx.moveTo(ax + dir * s * 0.6, ay);
+    rctx.lineTo(ax - dir * s * 0.35, ay - s * 0.55);
+    rctx.lineTo(ax - dir * s * 0.35, ay + s * 0.55);
+    rctx.closePath();
+    rctx.fill();
+    rctx.restore();
+  }
+
+  /* ---- root-cause fix #1: crisp vision-cone + early-warning telegraph, drawn on the REAL
+   * (full-res) canvas AFTER the chunky/dither blit — so the shared C64 quantizer can never
+   * camouflage the single most important read in the game. Also carries the facing cue
+   * (fix #2b) and the "sweep incoming" early-warning telegraph (fix #4). Purely a render +
+   * one-shot SFX side effect — never touches collision/gameplay math (checkDetection() in
+   * tickPlayer is still the sole source of truth for getting caught). */
+  function drawConeOverlay(rctx) {
+    if (!S.world || !S.player) return;
+    var floors = S.world.floors, playerFloor = S.player.floor;
+    for (var fi = 0; fi < floors.length; fi++) {
+      var groundY = floorGroundY(fi), pats = floors[fi].patrols;
+      for (var k = 0; k < pats.length; k++) {
+        var pat = pats[k], sx = pat.x - S.camera.x;
+        var margin = pat.coneLen * CONE_WARN_MULT + 40;
+        if (sx < -margin || sx > buf.width + margin) continue;
+        var dir = pat.dir, len = pat.coneLen, half = pat.coneHalf;
+        var isPF = (fi === playerFloor);
+        var dxP = isPF ? (S.player.x - pat.x) : 0;
+        var inFront = isPF && ((dir > 0 && dxP > 0 && dxP <= len) || (dir < 0 && dxP < 0 && -dxP <= len));
+        var warnFront = isPF && !inFront && ((dir > 0 && dxP > 0 && dxP <= len * CONE_WARN_MULT) || (dir < 0 && dxP < 0 && -dxP <= len * CONE_WARN_MULT));
+        var detectFrac = isPF ? clamp((pat.detectT || 0) / DETECT_S, 0, 1) : 0;
+
+        if (S.mode === "play") {
+          if (warnFront && !pat._warned) { pat._warned = true; if (!reduce) Sound.play("warn"); }
+          else if (!warnFront) pat._warned = false;
+        }
+
+        var rx = sx * SCALE, ry = (groundY - 6) * SCALE, rl = len * SCALE;
+        rctx.save();
+        rctx.beginPath();
+        rctx.moveTo(rx, ry);
+        rctx.lineTo(rx + dir * rl, ry - Math.tan(half) * rl);
+        rctx.lineTo(rx + dir * rl, ry + Math.tan(half) * rl);
+        rctx.closePath();
+        rctx.globalAlpha = 0.26 + detectFrac * 0.42;
+        rctx.fillStyle = detectFrac > 0.001 ? HOUSE.crimson : CONE_FILL;
+        rctx.fill();
+        rctx.globalAlpha = warnFront ? pulseAlpha(9, 0.55, 0.35) : 0.85;
+        rctx.strokeStyle = warnFront ? HOUSE.gold : CONE_EDGE;
+        rctx.lineWidth = 1.6;
+        rctx.stroke();
+        rctx.restore();
+
+        drawFacingArrowReal(rctx, sx, groundY, dir);
+
+        if (warnFront) {
+          var apx = (S.player.x - S.camera.x) * SCALE, apy = groundY * SCALE - PLAYER_H * SCALE - 6;
+          rctx.save();
+          rctx.globalAlpha = pulseAlpha(10, 0.55, 0.4);
+          rctx.fillStyle = HOUSE.gold; rctx.font = "bold " + (5 * SCALE) + "px monospace"; rctx.textAlign = "center";
+          rctx.fillText("!", apx, apy);
+          rctx.restore();
+        }
+      }
+    }
+  }
+
+  /* ---- JIT "aim" guidance (learnability fix #3) — during the charge state, live-highlight
+   * the currently-selected target floor band and surface a short-lived "AIM" prompt, drawn
+   * crisp on the REAL canvas for the same reason the cone is (small text/thin outlines are
+   * exactly what the dither pass eats). */
+  function drawChargeOverlayReal(rctx) {
+    var pl = S.player; if (!pl || pl.state !== "charge") return;
+    var bandTop = FLOOR_TOP + pl.previewFloor * FLOOR_H;
+    var rx0 = 2, ry0 = bandTop * SCALE + 2, rw = REAL_W - 4, rh = FLOOR_H * SCALE - 4;
+    rctx.save();
+    rctx.globalAlpha = pulseAlpha(6, 0.5, 0.3);
+    rctx.strokeStyle = HOUSE.gold; rctx.lineWidth = 3;
+    rctx.strokeRect(rx0, ry0, rw, rh);
+    rctx.restore();
+
+    rctx.save();
+    rctx.globalAlpha = 0.95;
+    rctx.fillStyle = HOUSE.ink; rctx.font = "bold 13px monospace"; rctx.textAlign = "center";
+    rctx.fillText("▲ ▼ AIM", REAL_W / 2, 40); // sits below the countdown ring (real y 12-24), above the top floor band
+    rctx.restore();
+
+    // small floor-select rail on the right edge — one dot per floor, gold = selected
+    var railX = REAL_W - 10;
+    for (var i = 0; i < FLOOR_COUNT; i++) {
+      var dotY = (FLOOR_TOP + i * FLOOR_H + FLOOR_H / 2) * SCALE;
+      rctx.save();
+      rctx.globalAlpha = i === pl.previewFloor ? 1 : 0.35;
+      rctx.fillStyle = i === pl.previewFloor ? HOUSE.gold : HOUSE.dim;
+      rctx.beginPath(); rctx.arc(railX, dotY, i === pl.previewFloor ? 5 : 3, 0, Math.PI * 2); rctx.fill();
+      rctx.restore();
+    }
+  }
+
+  function drawCriticalOverlay(rctx) {
+    drawConeOverlay(rctx);
+    drawChargeOverlayReal(rctx);
+  }
+
   function draw() {
     var W = buf.width, H = buf.height, bctx = buf.ctx;
     buf.clear(HOUSE.void);
@@ -906,8 +1054,15 @@
       if (S.mode === "seq") drawSeqOverlay(bctx);
       drawBanner(bctx);
     }
-    if (RV) { try { RV.pixel.ditherQuantize(bctx, 0, 0, W, H, { palette: "c64", matrix: 4 }); } catch (e) {} }
+    // Reduced-density dither (polish fix #5): a lower spread reads as noticeably less busy
+    // on the floor-band gradients, so the (now-crisp, non-dithered) cone/player/shards pop
+    // more against it without changing the palette or the period-correct pipeline.
+    if (RV) { try { RV.pixel.ditherQuantize(bctx, 0, 0, W, H, { palette: "c64", matrix: 4, amount: 26 }); } catch (e) {} }
     buf.blit(ctx, 0, 0, REAL_W, REAL_H);
+    // Critical gameplay telegraphs (vision-cone, facing cue, JIT aim) are drawn HERE, on the
+    // real full-res canvas, AFTER the dithered low-res buffer has been blit up — so the
+    // shared quantizer can never camouflage them (root-cause fix #1).
+    if (S.world) { try { drawCriticalOverlay(ctx); } catch (e) {} }
     if (flash > 0) { ctx.fillStyle = "rgba(255,255,255," + (flash * 0.4).toFixed(3) + ")"; ctx.fillRect(0, 0, REAL_W, REAL_H); }
     if (shake > 0) { /* shake is expressed via the DOM stage jiggle below, kept cheap */ }
   }
@@ -970,6 +1125,7 @@
     if (!S) return;
     try {
       var dt = (now - S.last) / 1000; S.last = now; if (dt > 0.1) dt = 0.1;
+      animClock += dt;
       var input = readInput();
 
       if (PlayerAtlas && PlayerAnim && S.mode === "play" && S.player && S.player.state !== "air") {
@@ -1010,6 +1166,7 @@
     if (!S) return;
     try {
       var dt = (now - S.last) / 1000; S.last = now; if (dt > 0.1) dt = 0.1;
+      animClock += dt;
       updateParticles(dt);
       draw();
       if (S && S.mode === "over") requestAnimationFrame(loopIdle);
